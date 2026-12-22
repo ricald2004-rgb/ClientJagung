@@ -2,22 +2,27 @@ import { FontAwesome5, Ionicons } from '@expo/vector-icons';
 import * as tf from '@tensorflow/tfjs';
 import { bundleResourceIO } from '../../utils/bundleResourceIO';
 import { Buffer } from 'buffer';
-import * as ImagePicker from 'expo-image-picker';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { useFocusEffect, useRouter } from 'expo-router';
 import * as jpeg from 'jpeg-js';
 import '../../utils/tfPlatform';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert,
   Image,
-  KeyboardAvoidingView, Platform, ScrollView,
+  KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView,
   StyleSheet, Text,
   TouchableOpacity,
   View
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
+import {
+  consumePendingCameraPhoto,
+  launchLeafGalleryPicker,
+  setActivePhotoState,
+  subscribeCameraCapture,
+} from '../../services/cameraBridgeService';
 import { saveHistory } from '../../services/historyService';
 import { formatRegionLabel, getUserRegion, UserRegion } from '../../services/regionService';
 import axios from 'axios';
@@ -60,6 +65,8 @@ export default function HomeScreen() {
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
   const [model, setModel] = useState<any>(null);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  const scrollViewRef = useRef<ScrollView | null>(null);
 
   // State Wilayah Pengguna (Diambil di latar belakang untuk sinkronisasi hasil diagnosa)
   const [userRegion, setUserRegion] = useState<UserRegion | null>(null);
@@ -80,9 +87,31 @@ export default function HomeScreen() {
       getUserRegion().then((reg) => {
         if (reg) setUserRegion(reg);
       });
+      const pending = consumePendingCameraPhoto();
+      if (pending) {
+        setImage(pending.uri);
+        setImageBase64(pending.base64);
+        setResult(null);
+        setTimeout(() => {
+          scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+        }, 80);
+      }
       syncPendingDiagnoses();
     }, [])
   );
+
+  // Dengarkan tangkapan foto dari tombol Kamera tengah di bar navigasi bawah
+  useEffect(() => {
+    const unsubscribe = subscribeCameraCapture((photo) => {
+      setImage(photo.uri);
+      setImageBase64(photo.base64);
+      setResult(null);
+      setTimeout(() => {
+        scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+      }, 80);
+    });
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     getOrLoadModel()
@@ -95,43 +124,42 @@ export default function HomeScreen() {
   }, []);
 
 
+  // Sinkronkan status foto aktif agar pop-up konfirmasi Kamera/Galeri tahu apakah sudah ada foto
+  useEffect(() => {
+    setActivePhotoState({
+      hasPhoto: Boolean(image),
+      hasResult: Boolean(result),
+      isAnalyzing: loading,
+    });
+  }, [image, result, loading]);
+
+  useEffect(() => {
+    return () => {
+      setActivePhotoState({
+        hasPhoto: false,
+        hasResult: false,
+        isAnalyzing: false,
+      });
+    };
+  }, []);
+
   const [imageBase64, setImageBase64] = useState<string | null>(null);
 
   const pickImage = async () => {
-    let result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: false,
-      aspect: [1, 1],
-      quality: 0.8,
-      base64: true,
-    });
-
-    if (!result.canceled) {
-      setImage(result.assets[0].uri);
-      setImageBase64(result.assets[0].base64 || null);
-      setResult(null); 
+    const picked = await launchLeafGalleryPicker();
+    if (picked) {
+      setImage(picked.uri);
+      setImageBase64(picked.base64);
+      setResult(null);
     }
   };
 
-  const takePhoto = async () => {
-    const permission = await ImagePicker.requestCameraPermissionsAsync();
-    if (permission.granted === false) {
-      Alert.alert("Izin Ditolak", "Aplikasi butuh izin kamera!");
-      return;
-    }
-
-    let result = await ImagePicker.launchCameraAsync({
-      allowsEditing: false,
-      aspect: [1, 1],
-      quality: 0.8,
-      base64: true,
-    });
-
-    if (!result.canceled) {
-      setImage(result.assets[0].uri);
-      setImageBase64(result.assets[0].base64 || null);
-      setResult(null);
-    }
+  const handleConfirmClearPhoto = () => {
+    setShowClearConfirm(false);
+    setImage(null);
+    setImageBase64(null);
+    setResult(null);
+    scrollViewRef.current?.scrollTo({ y: 0, animated: true });
   };
 
   const analyzeImage = async () => {
@@ -406,29 +434,51 @@ export default function HomeScreen() {
       </View>
 
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{flex:1}}>
-        <ScrollView contentContainerStyle={styles.scrollContent}>
+        <ScrollView ref={scrollViewRef} contentContainerStyle={styles.scrollContent}>
 
           {/* AREA GAMBAR */}
           <View style={styles.imageCard}>
             {image ? (
-              <Image source={{ uri: image }} style={styles.previewImage} />
+              <View style={styles.previewWrap}>
+                <Image source={{ uri: image }} style={styles.previewImage} />
+                {!loading && (
+                  <TouchableOpacity
+                    style={styles.clearPhotoBtn}
+                    activeOpacity={0.8}
+                    onPress={() => setShowClearConfirm(true)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Hapus foto dan kembali ke tampilan awal"
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Ionicons name="close" size={20} color="#FFFFFF" />
+                  </TouchableOpacity>
+                )}
+              </View>
             ) : (
               <View style={styles.placeholder}>
-                <Ionicons name="image-outline" size={80} color="#ccc" />
-                <Text style={styles.placeholderText}>Belum ada foto dipilih</Text>
+                <Ionicons
+                  name="image-outline"
+                  size={68}
+                  color={isDark ? '#6B7280' : '#D1D5DB'}
+                />
+                <Text style={styles.placeholderText}>Belum ada foto</Text>
               </View>
             )}
             
-            <View style={styles.buttonRow}>
-              <TouchableOpacity style={styles.actionBtn} onPress={takePhoto}>
-                <Ionicons name="camera" size={20} color="#fff" />
-                <Text style={styles.btnText}>Kamera</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.actionBtn, styles.galleryBtn]} onPress={pickImage}>
-                <Ionicons name="images" size={20} color="#fff" />
-                <Text style={styles.btnText}>Galeri</Text>
-              </TouchableOpacity>
-            </View>
+            <TouchableOpacity
+              style={styles.galleryOnlyBtn}
+              activeOpacity={0.75}
+              onPress={pickImage}
+            >
+              <Ionicons
+                name="images-outline"
+                size={19}
+                color={isDark ? '#E5E7EB' : '#374151'}
+              />
+              <Text style={styles.galleryOnlyBtnText}>
+                {image ? 'Ganti Foto dari Galeri' : 'Pilih Foto dari Galeri'}
+              </Text>
+            </TouchableOpacity>
           </View>
 
           {/* TOMBOL ANALISA */}
@@ -512,6 +562,53 @@ export default function HomeScreen() {
 
         </ScrollView>
       </KeyboardAvoidingView>
+
+      {/* POP-UP KONFIRMASI HAPUS FOTO & KEMBALI KE HOME AWAL */}
+      <Modal
+        visible={showClearConfirm}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setShowClearConfirm(false)}
+      >
+        <View style={styles.clearModalOverlay}>
+          <View style={styles.clearModalCard}>
+            <View style={styles.clearModalIcon}>
+              <Ionicons name="trash-outline" size={26} color="#DC2626" />
+            </View>
+            <Text style={styles.clearModalTitle}>Hapus Foto?</Text>
+            <Text style={styles.clearModalDesc}>
+              {result
+                ? 'Foto dan hasil diagnosa pada halaman ini akan dihapus untuk kembali ke tampilan awal. Riwayat tetap tersimpan di menu Riwayat.'
+                : 'Apakah Anda yakin ingin menghapus foto ini dan kembali ke tampilan awal?'}
+            </Text>
+            <View style={styles.clearModalBtnRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Tidak"
+                onPress={() => setShowClearConfirm(false)}
+                style={({ pressed }) => [
+                  styles.clearModalCancelBtn,
+                  pressed && { opacity: 0.82 },
+                ]}
+              >
+                <Text style={styles.clearModalCancelText}>TIDAK</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Ya"
+                onPress={handleConfirmClearPhoto}
+                style={({ pressed }) => [
+                  styles.clearModalConfirmBtn,
+                  pressed && { opacity: 0.82 },
+                ]}
+              >
+                <Text style={styles.clearModalConfirmText}>YA</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -524,7 +621,7 @@ const getStyles = (isDark: boolean) => StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 16,
     paddingTop: 6,
-    paddingBottom: 50,
+    paddingBottom: 118,
   },
   header: {
     flexDirection: 'row',
@@ -570,15 +667,112 @@ const getStyles = (isDark: boolean) => StyleSheet.create({
     elevation: 3,
     marginBottom: 15,
   },
+  previewWrap: {
+    position: 'relative',
+    marginBottom: 15,
+  },
   previewImage: {
     width: 250,
     height: 250,
     borderRadius: 15,
-    marginBottom: 15,
+  },
+  clearPhotoBtn: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(17, 24, 39, 0.72)',
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.85)',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  clearModalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.58)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+  },
+  clearModalCard: {
+    width: '100%',
+    maxWidth: 320,
+    backgroundColor: isDark ? '#1F2937' : '#FFFFFF',
+    borderRadius: 20,
+    paddingHorizontal: 22,
+    paddingTop: 22,
+    paddingBottom: 18,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: isDark ? '#374151' : '#E5E7EB',
+    elevation: 10,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+  },
+  clearModalIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: isDark ? 'rgba(220, 38, 38, 0.18)' : '#FEE2E2',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  clearModalTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: isDark ? '#F9FAFB' : '#111827',
+    textAlign: 'center',
+    marginBottom: 6,
+  },
+  clearModalDesc: {
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: isDark ? '#D1D5DB' : '#4B5563',
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  clearModalBtnRow: {
+    width: '100%',
+    flexDirection: 'row',
+    gap: 10,
+  },
+  clearModalCancelBtn: {
+    flex: 1,
+    minHeight: 46,
+    borderRadius: 12,
+    backgroundColor: isDark ? '#374151' : '#F3F4F6',
+    borderWidth: 1,
+    borderColor: isDark ? '#4B5563' : '#D1D5DB',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  clearModalCancelText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: isDark ? '#E5E7EB' : '#374151',
+  },
+  clearModalConfirmBtn: {
+    flex: 1,
+    minHeight: 46,
+    borderRadius: 12,
+    backgroundColor: '#DC2626',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  clearModalConfirmText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: '#FFFFFF',
   },
   placeholder: {
-    width: 250,
-    height: 250,
+    width: '100%',
+    maxWidth: 265,
+    height: 245,
     backgroundColor: isDark ? '#374151' : '#F9FAFB',
     borderRadius: 15,
     justifyContent: 'center',
@@ -586,33 +780,30 @@ const getStyles = (isDark: boolean) => StyleSheet.create({
     borderWidth: 2,
     borderColor: isDark ? '#4B5563' : '#E5E7EB',
     borderStyle: 'dashed',
-    marginBottom: 15,
+    marginBottom: 14,
   },
   placeholderText: {
     color: isDark ? '#9CA3AF' : '#9CA3AF',
+    fontSize: 14,
     marginTop: 10,
   },
-  buttonRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  galleryOnlyBtn: {
     width: '100%',
-  },
-  actionBtn: {
-    flex: 1,
+    minHeight: 46,
     flexDirection: 'row',
-    backgroundColor: '#059669',
-    padding: 12,
-    borderRadius: 10,
+    backgroundColor: isDark ? '#374151' : '#F3F4F6',
+    borderWidth: 1,
+    borderColor: isDark ? '#4B5563' : '#D1D5DB',
+    paddingVertical: 11,
+    paddingHorizontal: 16,
+    borderRadius: 12,
     justifyContent: 'center',
     alignItems: 'center',
-    marginHorizontal: 5,
   },
-  galleryBtn: {
-    backgroundColor: isDark ? '#374151' : '#4B5563',
-  },
-  btnText: {
-    color: '#fff',
-    fontWeight: 'bold',
+  galleryOnlyBtnText: {
+    color: isDark ? '#F3F4F6' : '#374151',
+    fontWeight: '700',
+    fontSize: 14,
     marginLeft: 8,
   },
   analyzeBtn: {

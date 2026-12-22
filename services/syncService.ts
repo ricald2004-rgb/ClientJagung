@@ -23,26 +23,47 @@ import { UserRegion } from './regionService';
  */
 export const REMOTE_CONFIG_URL = 'https://raw.githubusercontent.com/ricald2004-rgb/ClientJagung/main/server-url.txt';
 
-export let CLOUD_SERVER_URL: string = 'https://laptops-gate-use-window.trycloudflare.com';
+/**
+ * Mode Server Lokal / Cloudflare Tunnel Laptop:
+ * Saat PREFER_LOCAL_SERVER = false (mode produksi/APK), aplikasi otomatis membaca
+ * URL server terbaru dari server-url.txt di GitHub (REMOTE_CONFIG_URL).
+ * Ubah ke true hanya saat debugging lokal agar tidak menimpa URL tunnel laptop.
+ */
+export const PREFER_LOCAL_SERVER = false;
+
+export let CLOUD_SERVER_URL: string = 'https://4ac7a996027622b0-154-47-151-67.serveousercontent.com';
 
 const SERVER_URL_STORAGE_KEY = '@milu_sesehati_custom_server_url';
 let inMemoryServerUrl: string | null = null;
 let lastRemoteFetchTimestamp = 0;
 
-// Inisialisasi awal server URL dari storage jika ada
-AsyncStorage.getItem(SERVER_URL_STORAGE_KEY)
-  .then((val) => {
-    if (val && val.trim()) {
-      inMemoryServerUrl = val.trim();
-    }
-  })
-  .catch(() => {});
+// Inisialisasi awal server URL dari storage jika ada (bersihkan cache lama saat mode lokal aktif)
+if (PREFER_LOCAL_SERVER) {
+  inMemoryServerUrl = null;
+  AsyncStorage.removeItem(SERVER_URL_STORAGE_KEY).catch(() => {});
+} else {
+  AsyncStorage.getItem(SERVER_URL_STORAGE_KEY)
+    .then((val) => {
+      if (val && val.trim()) {
+        inMemoryServerUrl = val.trim();
+      }
+    })
+    .catch(() => {});
+}
 
 /**
  * Mengambil URL server aktif secara dinamis dari GitHub ('Papan Pengumuman').
  * Silent & resilient: Jika offline / gagal fetch, sistem memakai URL terakhir di cache atau fallback lokal.
  */
 export async function resolveServerUrlFromRemote(force = false): Promise<string> {
+  if (PREFER_LOCAL_SERVER) {
+    if (inMemoryServerUrl) {
+      inMemoryServerUrl = null;
+      await AsyncStorage.removeItem(SERVER_URL_STORAGE_KEY).catch(() => {});
+    }
+    return getBackendUrl();
+  }
+
   const now = Date.now();
   // Throttle: cegah spam request ke GitHub raw (maksimal sekali tiap 15 detik kecuali force)
   if (!force && lastRemoteFetchTimestamp && now - lastRemoteFetchTimestamp < 15000) {
@@ -62,6 +83,12 @@ export async function resolveServerUrlFromRemote(force = false): Promise<string>
 
     if (response.status === 200 && typeof response.data === 'string') {
       const fetchedUrl = response.data.trim();
+      if (fetchedUrl.toUpperCase() === 'LOCAL' || fetchedUrl.length === 0) {
+        lastRemoteFetchTimestamp = now;
+        inMemoryServerUrl = null;
+        await AsyncStorage.removeItem(SERVER_URL_STORAGE_KEY).catch(() => {});
+        return getBackendUrl();
+      }
       if (fetchedUrl.startsWith('http://') || fetchedUrl.startsWith('https://')) {
         const cleanUrl = fetchedUrl.replace(/\/+$/, '');
         lastRemoteFetchTimestamp = now;
@@ -241,7 +268,7 @@ export async function syncDiagnosisToServer(payload: SyncPayload): Promise<boole
     } catch {}
   }
 
-  const sendPayload = async (includeImage: boolean, timeoutMs: number = 4000) => {
+  const sendPayload = async (includeImage: boolean, timeoutMs: number = 15000) => {
     let farmerName = 'Petani Jagung';
     let prov = payload.region?.provinsi;
     let kab = payload.region?.kabupaten;
@@ -290,7 +317,7 @@ export async function syncDiagnosisToServer(payload: SyncPayload): Promise<boole
   };
 
   try {
-    const ok = await sendPayload(true, 4000);
+    const ok = await sendPayload(true, 15000);
     if (ok) {
       console.log(`✅ [SYNC ONLINE] Sukses terkirim ke dashboard (${payload.penyakit})!`);
       return true;
@@ -306,7 +333,7 @@ export async function syncDiagnosisToServer(payload: SyncPayload): Promise<boole
     if (!isNetworkDown) {
       try {
         // Fallback kirim data teks jika payload foto bermasalah/lambat
-        const okFallback = await sendPayload(false, 2500);
+        const okFallback = await sendPayload(false, 8000);
         if (okFallback) {
           console.log(`✅ [SYNC FALLBACK] Data tersinkron ke dashboard tanpa foto.`);
           return true;
@@ -340,7 +367,7 @@ export async function syncFarmerProfileToServer(profile?: FarmerProfile | null):
     };
 
     const res = await axios.post(`${serverUrl}/api/profile/sync`, body, {
-      timeout: 3500,
+      timeout: 12000,
       headers: { 'Content-Type': 'application/json' },
     });
 

@@ -65,12 +65,16 @@ initDiseaseService().catch(() => {});
  * - Jika offline, tetap menggunakan cache lokal tanpa error
  * - Jika ada data baru yang berubah, langsung memicu re-render realtime di layar HP!
  */
+let isDiseaseSyncInFlight = false;
+
 export async function syncDiseaseInfoFromServer(): Promise<boolean> {
-  await resolveServerUrlFromRemote().catch(() => {});
-  const serverUrl = getBackendUrl();
+  if (isDiseaseSyncInFlight) return false;
+  isDiseaseSyncInFlight = true;
   try {
+    await resolveServerUrlFromRemote().catch(() => {});
+    const serverUrl = getBackendUrl();
     const response = await axios.get(`${serverUrl}/api/penyakit-info`, {
-      timeout: 3500,
+      timeout: 15000,
     });
 
     if (response.data && response.data.success && Array.isArray(response.data.data)) {
@@ -98,12 +102,14 @@ export async function syncDiseaseInfoFromServer(): Promise<boolean> {
   } catch (err: any) {
     // Senyap saat offline
     return false;
+  } finally {
+    isDiseaseSyncInFlight = false;
   }
 }
 
-// Mulai poller realtime global setiap 3 detik di background
+// Mulai poller realtime global setiap 20 detik di background (hemat bandwidth tunnel)
 let globalSyncTimer: any = null;
-export function startRealtimeDiseaseSync(intervalMs = 3000): void {
+export function startRealtimeDiseaseSync(intervalMs = 20000): void {
   if (globalSyncTimer) return;
   syncDiseaseInfoFromServer().catch(() => {});
   globalSyncTimer = setInterval(() => {
@@ -112,7 +118,7 @@ export function startRealtimeDiseaseSync(intervalMs = 3000): void {
 }
 
 // Otomatis aktifkan poller segera
-startRealtimeDiseaseSync(3000);
+startRealtimeDiseaseSync(20000);
 
 /**
  * Ambil detail diagnosa penyakit (deskripsi, gejala, solusi)

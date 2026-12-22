@@ -390,6 +390,16 @@ export default function HistoryScreen() {
           keyExtractor={(item) => item.id}
           renderItem={renderItem}
           contentContainerStyle={styles.listContent}
+          ListFooterComponent={
+            !isSelectMode && historyList.length > 0 ? (
+              <View style={styles.listFooterClearWrap}>
+                <TouchableOpacity style={styles.clearAllBtn} onPress={handleClearAll}>
+                  <Ionicons name="trash-bin-outline" size={18} color={isDark ? '#F87171' : '#DC2626'} style={{ marginRight: 8 }} />
+                  <Text style={styles.clearAllText}>Hapus Semua Sekalian</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null
+          }
           refreshControl={
             <RefreshControl
               refreshing={refreshing}
@@ -399,16 +409,6 @@ export default function HistoryScreen() {
             />
           }
         />
-      )}
-
-      {/* TOMBOL HAPUS SEMUA DI BAWAH (HANYA KETIKA TIDAK MODE PILIH) */}
-      {!isSelectMode && historyList.length > 0 && (
-        <View style={styles.bottomBar}>
-          <TouchableOpacity style={styles.clearAllBtn} onPress={handleClearAll}>
-            <Ionicons name="trash-bin-outline" size={18} color="#EF4444" style={{ marginRight: 8 }} />
-            <Text style={styles.clearAllText}>Hapus Semua Sekalian</Text>
-          </TouchableOpacity>
-        </View>
       )}
 
       {/* MODAL PENGATURAN BATAS WAKTU HAPUS OTOMATIS */}
@@ -607,7 +607,7 @@ const getStyles = (isDark: boolean) =>
     listContent: {
       paddingHorizontal: 16,
       paddingTop: 8,
-      paddingBottom: 24,
+      paddingBottom: 136,
     },
     historyCard: {
       flexDirection: 'row',
@@ -756,12 +756,9 @@ const getStyles = (isDark: boolean) =>
       fontSize: 13,
       fontWeight: 'bold',
     },
-    bottomBar: {
-      paddingHorizontal: 16,
-      paddingVertical: 12,
-      backgroundColor: isDark ? '#1F2937' : '#FFFFFF',
-      borderTopWidth: 1,
-      borderTopColor: isDark ? '#374151' : '#E5E7EB',
+    listFooterClearWrap: {
+      paddingTop: 10,
+      paddingBottom: 8,
       alignItems: 'center',
     },
     clearAllBtn: {

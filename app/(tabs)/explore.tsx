@@ -294,7 +294,7 @@ const getStyles = (isDark: boolean) => StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 16,
     paddingTop: 6,
-    paddingBottom: 50,
+    paddingBottom: 118,
   },
   mainHeader: {
     flexDirection: 'row',

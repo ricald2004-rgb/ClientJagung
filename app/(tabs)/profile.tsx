@@ -640,7 +640,7 @@ const getStyles = (isDark: boolean) =>
     scrollContent: {
       paddingHorizontal: 16,
       paddingTop: 6,
-      paddingBottom: 40,
+      paddingBottom: 118,
     },
     detailContainer: {
       width: '100%',
